@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
+  <!-- Large Circle - Green -->
+  <circle cx="100" cy="150" r="60" fill="#00ff88"/>
+  
+  <!-- Triangle - Cyan -->
+  <polygon points="220,60 280,180 160,180" fill="#00d4ff"/>
+  
+  <!-- Rectangle - Orange -->
+  <rect x="300" y="80" width="80" height="120" rx="10" fill="#ff8c42"/>
+  
+  <!-- Small Circle - Coral -->
+  <circle cx="200" cy="240" r="25" fill="#ff6b6b"/>
+  
+  <!-- Small Square - Purple -->
+  <rect x="50" y="230" width="40" height="40" fill="#a855f7"/>
+  
+  <!-- Ellipse - Teal -->
+  <ellipse cx="320" cy="250" rx="30" ry="20" fill="#06b6d4"/>
+</svg>
