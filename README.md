@@ -37,6 +37,35 @@ SVG Animator is a web-based tool that lets you create beautiful fill/reveal anim
 | Draw top → bottom | Element fills from top to bottom |
 | Draw bottom → top | Element fills from bottom to top |
 | Draw circular | Element reveals with expanding circle |
+| Draw complex path | **Custom path** - animation follows your exact stroke |
+
+### Custom Path Animation
+
+For complex shapes like U, S, or zigzag patterns, draw the **exact path** you want the reveal to follow:
+
+- Draw a U-shape over a U-path → Animation follows: down, across, up
+- Draw a zigzag → Animation follows your zigzag pattern
+- Draw any custom curve → Animation traces your stroke precisely
+
+This is detected automatically when your stroke is complex (not a simple straight line).
+
+## Advanced Features
+
+### Animation Grouping (Simultaneous Playback)
+
+Select multiple animations using checkboxes in the Animations panel, then click **"Group Selected"** to make them play simultaneously. Grouped animations share the same start time.
+
+### GIF Export
+
+Click **"Export as GIF"** in the preview panel to download your animation as an animated GIF file. Perfect for sharing on social media or documentation.
+
+### Code Export
+
+Get complete HTML/CSS with:
+- Embedded SVG with clip-path animations
+- CSS @keyframes for each element
+- Proper timing and easing
+- Ready to use in any web project
 
 ## Technical Details
 
