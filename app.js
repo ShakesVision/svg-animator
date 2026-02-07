@@ -25,7 +25,11 @@ const state = {
   currentPath: [],
   
   // Animation Assignments: Maps element ID to animation config
-  animations: [], // Array of {elementId, strokePath, direction, startPoint, endPoint, settings}
+  animations: [], // Array of {elementId, strokePath, direction, startPoint, endPoint, settings, group}
+  
+  // Animation Groups: Animations in the same group play simultaneously
+  nextGroupId: 1,
+  selectedAnimations: new Set(), // For multi-select grouping
   
   // View State
   zoom: 1,
@@ -90,6 +94,7 @@ const elements = {
   // Preview
   previewContainer: document.getElementById('preview-container'),
   btnPlayPreview: document.getElementById('btn-play-preview'),
+  btnExportGif: document.getElementById('btn-export-gif'),
   
   // Status
   statusZoom: document.getElementById('status-zoom'),
@@ -146,6 +151,7 @@ function setupEventListeners() {
   
   // Preview
   elements.btnPlayPreview.addEventListener('click', playPreviewAnimation);
+  elements.btnExportGif.addEventListener('click', exportAsGif);
   
   // Modal
   elements.modalClose.addEventListener('click', closeExportModal);
@@ -275,6 +281,7 @@ function processSvg(svgContent) {
   elements.canvasWrapper.hidden = false;
   elements.btnClear.disabled = false;
   elements.btnPlayPreview.disabled = false;
+  elements.btnExportGif.disabled = false;
   
   // Setup canvas AFTER container is visible (so dimensions are calculated correctly)
   // Use requestAnimationFrame to ensure the DOM has updated
@@ -665,25 +672,33 @@ function processDrawnPath() {
   const dy = endPoint.y - startPoint.y;
   const angle = Math.atan2(dy, dx) * (180 / Math.PI);
   
-  // Determine direction type
-  let direction = 'left-to-right';
-  if (angle >= -45 && angle < 45) {
-    direction = 'left-to-right';
-  } else if (angle >= 45 && angle < 135) {
-    direction = 'top-to-bottom';
-  } else if (angle >= -135 && angle < -45) {
-    direction = 'bottom-to-top';
-  } else {
-    direction = 'right-to-left';
-  }
-  
-  // Check if it's a circular motion
+  // Calculate path complexity
   const pathLength = calculatePathLength(state.currentPath);
   const directDistance = Math.sqrt(dx * dx + dy * dy);
-  const isCircular = pathLength > directDistance * 2.5; // If path is much longer than direct distance
+  const pathComplexity = directDistance > 0 ? pathLength / directDistance : 1;
   
-  if (isCircular) {
+  // Determine direction type
+  let direction = 'left-to-right';
+  
+  // If path is complex (user drew a specific path), use custom mode
+  // This allows following U-shapes, zigzags, etc.
+  if (pathComplexity > 1.5 && state.currentPath.length > 10) {
+    // Complex path - use custom animation that follows the drawn stroke
+    direction = 'custom';
+  } else if (pathComplexity > 2.5) {
+    // Very circular motion
     direction = 'circular';
+  } else {
+    // Simple directional stroke
+    if (angle >= -45 && angle < 45) {
+      direction = 'left-to-right';
+    } else if (angle >= 45 && angle < 135) {
+      direction = 'top-to-bottom';
+    } else if (angle >= -135 && angle < -45) {
+      direction = 'bottom-to-top';
+    } else {
+      direction = 'right-to-left';
+    }
   }
   
   // Create animation for each affected element
@@ -699,6 +714,7 @@ function processDrawnPath() {
       endPoint: { ...endPoint },
       strokePath: [...state.currentPath],
       angle: angle,
+      group: state.nextGroupId++, // Each new animation starts in its own group
       settings: {
         duration: state.settings.duration,
         easing: state.settings.easing
@@ -735,6 +751,30 @@ function calculatePathLength(points) {
     length += Math.sqrt(dx * dx + dy * dy);
   }
   return length;
+}
+
+function generateSmoothPath(points) {
+  if (!points || points.length === 0) return '';
+  if (points.length === 1) {
+    return `M ${points[0].x} ${points[0].y}`;
+  }
+  
+  // Use bezier curves for smooth path
+  let d = `M ${points[0].x} ${points[0].y}`;
+  
+  for (let i = 1; i < points.length - 1; i++) {
+    const xc = (points[i].x + points[i + 1].x) / 2;
+    const yc = (points[i].y + points[i + 1].y) / 2;
+    d += ` Q ${points[i].x} ${points[i].y} ${xc} ${yc}`;
+  }
+  
+  // Last point
+  if (points.length > 1) {
+    const last = points[points.length - 1];
+    d += ` L ${last.x} ${last.y}`;
+  }
+  
+  return d;
 }
 
 // ============================================
@@ -899,27 +939,124 @@ function updateAnimationsList() {
     'right-to-left': '←',
     'top-to-bottom': '↓',
     'bottom-to-top': '↑',
-    'circular': '↻'
+    'circular': '↻',
+    'custom': '✎'
   };
   
-  elements.strokesList.innerHTML = state.animations.map((anim, index) => `
-    <div class="stroke-item" data-id="${anim.id}">
-      <div class="stroke-color" style="background: #00ff88; display: flex; align-items: center; justify-content: center; font-size: 14px; width: 24px; height: 24px;">
+  // Group animations by their group ID for display
+  const groups = {};
+  state.animations.forEach(anim => {
+    if (!groups[anim.group]) groups[anim.group] = [];
+    groups[anim.group].push(anim);
+  });
+  
+  // Generate group colors
+  const groupColors = ['#00ff88', '#00d4ff', '#ff8c42', '#ff6b6b', '#a855f7', '#06b6d4'];
+  
+  let html = '';
+  
+  // Add group controls if we have animations
+  if (state.animations.length > 1) {
+    html += `
+      <div class="group-controls">
+        <button class="btn btn-sm" onclick="groupSelectedAnimations()" title="Group selected to play simultaneously">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
+            <path d="M16 16v4a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h4"/>
+            <rect x="14" y="2" width="8" height="8" rx="1"/>
+          </svg>
+          Group Selected
+        </button>
+        <button class="btn btn-sm" onclick="ungroupSelectedAnimations()" title="Ungroup to play sequentially">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
+            <rect x="2" y="2" width="8" height="8" rx="1"/>
+            <rect x="14" y="14" width="8" height="8" rx="1"/>
+          </svg>
+          Ungroup
+        </button>
+      </div>
+    `;
+  }
+  
+  html += state.animations.map((anim, index) => {
+    const isSelected = state.selectedAnimations.has(anim.id);
+    const groupColor = groupColors[(anim.group - 1) % groupColors.length];
+    const groupSize = groups[anim.group].length;
+    const groupLabel = groupSize > 1 ? `G${anim.group}` : '';
+    
+    return `
+    <div class="stroke-item ${isSelected ? 'selected' : ''}" data-id="${anim.id}" onclick="toggleAnimationSelection(${anim.id}, event)">
+      <input type="checkbox" class="stroke-checkbox" ${isSelected ? 'checked' : ''} onclick="event.stopPropagation(); toggleAnimationSelection(${anim.id}, event)">
+      <div class="stroke-color" style="background: ${groupColor}; display: flex; align-items: center; justify-content: center; font-size: 12px; width: 24px; height: 24px; border-radius: 4px;">
         ${directionIcons[anim.direction] || '→'}
       </div>
       <div class="stroke-info">
-        <div class="stroke-name">${anim.elementId}</div>
+        <div class="stroke-name">${anim.elementId} ${groupLabel ? `<span class="group-badge" style="background: ${groupColor}40; color: ${groupColor};">${groupLabel}</span>` : ''}</div>
         <div class="stroke-length">${anim.direction} • ${anim.settings.duration}s</div>
       </div>
-      <button class="stroke-delete" onclick="deleteAnimation(${anim.id})" title="Delete animation">
+      <button class="stroke-delete" onclick="event.stopPropagation(); deleteAnimation(${anim.id})" title="Delete animation">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <line x1="18" y1="6" x2="6" y2="18"/>
           <line x1="6" y1="6" x2="18" y2="18"/>
         </svg>
       </button>
     </div>
-  `).join('');
+  `}).join('');
+  
+  elements.strokesList.innerHTML = html;
 }
+
+// Toggle animation selection for grouping
+function toggleAnimationSelection(animId, event) {
+  if (state.selectedAnimations.has(animId)) {
+    state.selectedAnimations.delete(animId);
+  } else {
+    state.selectedAnimations.add(animId);
+  }
+  updateAnimationsList();
+}
+window.toggleAnimationSelection = toggleAnimationSelection;
+
+// Group selected animations to play simultaneously
+function groupSelectedAnimations() {
+  if (state.selectedAnimations.size < 2) {
+    showToast('Select at least 2 animations to group');
+    return;
+  }
+  
+  // Find the minimum group ID among selected
+  const newGroupId = Math.min(...Array.from(state.selectedAnimations).map(id => {
+    const anim = state.animations.find(a => a.id === id);
+    return anim ? anim.group : Infinity;
+  }));
+  
+  // Assign all selected to the same group
+  state.animations.forEach(anim => {
+    if (state.selectedAnimations.has(anim.id)) {
+      anim.group = newGroupId;
+    }
+  });
+  
+  state.selectedAnimations.clear();
+  updateAnimationsList();
+  updatePreview();
+  showToast('Animations grouped - they will play simultaneously');
+}
+window.groupSelectedAnimations = groupSelectedAnimations;
+
+// Ungroup selected animations
+function ungroupSelectedAnimations() {
+  state.animations.forEach(anim => {
+    if (state.selectedAnimations.has(anim.id)) {
+      anim.group = state.nextGroupId++;
+    }
+  });
+  
+  state.selectedAnimations.clear();
+  updateAnimationsList();
+  updatePreview();
+  showToast('Animations ungrouped - they will play sequentially');
+}
+window.ungroupSelectedAnimations = ungroupSelectedAnimations;
 
 function updateButtonStates() {
   elements.btnUndo.disabled = state.animations.length === 0;
@@ -983,9 +1120,31 @@ function generateAnimatedSvg(autoPlay = false) {
   // Generate unique prefix for this export
   const prefix = `anim-${Date.now()}`;
   
+  // Calculate delays based on groups
+  // Animations in the same group play simultaneously (same delay)
+  // Groups are processed in order of their first appearance
+  const groupDelays = {};
+  const groupDurations = {};
+  let currentDelay = 0;
+  
+  // First pass: determine delay for each group
+  const processedGroups = new Set();
+  state.animations.forEach(anim => {
+    if (!processedGroups.has(anim.group)) {
+      processedGroups.add(anim.group);
+      groupDelays[anim.group] = currentDelay;
+      
+      // Find max duration in this group
+      const groupAnims = state.animations.filter(a => a.group === anim.group);
+      const maxDuration = Math.max(...groupAnims.map(a => a.settings.duration));
+      groupDurations[anim.group] = maxDuration;
+      
+      currentDelay += maxDuration;
+    }
+  });
+  
   // Create clip paths and animations for each animated element
   let cssAnimations = '';
-  let totalDelay = 0;
   
   state.animations.forEach((anim, index) => {
     const element = svgElement.querySelector(`#${anim.elementId}`);
@@ -1038,9 +1197,23 @@ function generateAnimatedSvg(autoPlay = false) {
         clipCircle.setAttribute('r', '0');
         clipPath.appendChild(clipCircle);
         break;
+      case 'custom':
+        // For custom paths, use the drawn stroke as a mask with animated stroke-dashoffset
+        clipRect.remove();
+        // Create a path that follows the user's drawn stroke
+        const customPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        customPath.classList.add(`${prefix}-custom-${index}`);
+        customPath.setAttribute('d', generateSmoothPath(anim.strokePath));
+        customPath.setAttribute('stroke', 'white');
+        customPath.setAttribute('stroke-width', Math.max(bbox.width, bbox.height) * 1.5); // Wide enough to cover element
+        customPath.setAttribute('stroke-linecap', 'round');
+        customPath.setAttribute('stroke-linejoin', 'round');
+        customPath.setAttribute('fill', 'none');
+        clipPath.appendChild(customPath);
+        break;
     }
     
-    if (anim.direction !== 'circular') {
+    if (anim.direction !== 'circular' && anim.direction !== 'custom') {
       clipPath.appendChild(clipRect);
     }
     
@@ -1049,9 +1222,8 @@ function generateAnimatedSvg(autoPlay = false) {
     // Apply clip path to element
     element.setAttribute('clip-path', `url(#${clipId})`);
     
-    // Generate CSS animation
-    const delay = totalDelay;
-    totalDelay += anim.settings.duration;
+    // Get delay from group
+    const delay = groupDelays[anim.group];
     
     if (anim.direction === 'circular') {
       const maxRadius = Math.sqrt(bbox.width * bbox.width + bbox.height * bbox.height) / 2 + 10;
@@ -1062,6 +1234,20 @@ function generateAnimatedSvg(autoPlay = false) {
         @keyframes ${prefix}-grow-${index} {
           from { r: 0; }
           to { r: ${maxRadius}; }
+        }
+      `;
+    } else if (anim.direction === 'custom') {
+      // Calculate approximate path length for the drawn stroke
+      const strokeLength = calculatePathLength(anim.strokePath);
+      cssAnimations += `
+        .${prefix}-custom-${index} {
+          stroke-dasharray: ${strokeLength};
+          stroke-dashoffset: ${strokeLength};
+          animation: ${prefix}-draw-${index} ${anim.settings.duration}s ${anim.settings.easing} ${delay}s ${autoPlay ? 'forwards' : 'paused'};
+        }
+        @keyframes ${prefix}-draw-${index} {
+          from { stroke-dashoffset: ${strokeLength}; }
+          to { stroke-dashoffset: 0; }
         }
       `;
     } else {
@@ -1275,6 +1461,260 @@ function playAnimation() {
 
 function playPreviewAnimation() {
   playAnimation();
+}
+
+// ============================================
+// GIF Export
+// ============================================
+
+async function exportAsGif() {
+  if (state.animations.length === 0) {
+    showToast('Add animations first');
+    return;
+  }
+  
+  // Check if libraries are loaded
+  if (typeof html2canvas === 'undefined' || typeof GIF === 'undefined') {
+    showToast('GIF libraries not loaded. Please refresh and try again.');
+    return;
+  }
+  
+  showToast('Generating GIF... This may take a moment');
+  
+  // Calculate total animation duration
+  const groupDelays = {};
+  let totalDuration = 0;
+  const processedGroups = new Set();
+  
+  state.animations.forEach(anim => {
+    if (!processedGroups.has(anim.group)) {
+      processedGroups.add(anim.group);
+      groupDelays[anim.group] = totalDuration;
+      const groupAnims = state.animations.filter(a => a.group === anim.group);
+      const maxDuration = Math.max(...groupAnims.map(a => a.settings.duration));
+      totalDuration += maxDuration;
+    }
+  });
+  
+  // GIF settings
+  const fps = 20;
+  const frameCount = Math.ceil(totalDuration * fps) + fps; // Extra second at end
+  const frameDelay = 1000 / fps;
+  
+  // Create GIF encoder
+  const gif = new GIF({
+    workers: 2,
+    quality: 10,
+    width: 400,
+    height: 300,
+    workerScript: 'https://cdnjs.cloudflare.com/ajax/libs/gif.js/0.2.0/gif.worker.js'
+  });
+  
+  // Create a temporary container for rendering
+  const tempContainer = document.createElement('div');
+  tempContainer.style.cssText = 'position: fixed; left: -9999px; top: -9999px; width: 400px; height: 300px; background: #1a222c;';
+  document.body.appendChild(tempContainer);
+  
+  try {
+    // Generate frames
+    for (let frame = 0; frame < frameCount; frame++) {
+      const progress = frame / fps; // Time in seconds
+      
+      // Generate SVG at this point in time
+      const frameSvg = generateAnimationFrame(progress, totalDuration);
+      tempContainer.innerHTML = frameSvg;
+      
+      // Wait for render
+      await new Promise(r => setTimeout(r, 50));
+      
+      // Capture frame
+      const canvas = await html2canvas(tempContainer, {
+        backgroundColor: '#1a222c',
+        scale: 1,
+        logging: false
+      });
+      
+      gif.addFrame(canvas, { delay: frameDelay, copy: true });
+    }
+    
+    // Render GIF
+    gif.on('finished', function(blob) {
+      // Download
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'svg-animation.gif';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      
+      showToast('GIF exported successfully!');
+    });
+    
+    gif.render();
+    
+  } catch (error) {
+    console.error('GIF export error:', error);
+    showToast('Failed to export GIF');
+  } finally {
+    document.body.removeChild(tempContainer);
+  }
+}
+
+function generateAnimationFrame(timeSeconds, totalDuration) {
+  if (!state.originalSvgContent) return '';
+  
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(state.originalSvgContent, 'image/svg+xml');
+  const svgElement = doc.querySelector('svg');
+  
+  // Remove editor styles
+  const editorStyle = svgElement.querySelector('style');
+  if (editorStyle && editorStyle.textContent.includes('data-animatable')) {
+    editorStyle.remove();
+  }
+  
+  svgElement.querySelectorAll('[data-animatable]').forEach(el => {
+    el.removeAttribute('data-animatable');
+    el.classList.remove('has-animation', 'selected');
+  });
+  
+  // Set viewBox preserving aspect ratio
+  svgElement.setAttribute('width', '400');
+  svgElement.setAttribute('height', '300');
+  svgElement.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+  
+  if (state.animations.length === 0) {
+    return new XMLSerializer().serializeToString(svgElement);
+  }
+  
+  // Calculate group delays
+  const groupDelays = {};
+  const groupDurations = {};
+  let currentDelay = 0;
+  const processedGroups = new Set();
+  
+  state.animations.forEach(anim => {
+    if (!processedGroups.has(anim.group)) {
+      processedGroups.add(anim.group);
+      groupDelays[anim.group] = currentDelay;
+      const groupAnims = state.animations.filter(a => a.group === anim.group);
+      const maxDuration = Math.max(...groupAnims.map(a => a.settings.duration));
+      groupDurations[anim.group] = maxDuration;
+      currentDelay += maxDuration;
+    }
+  });
+  
+  // Ensure defs exists
+  let defs = svgElement.querySelector('defs');
+  if (!defs) {
+    defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+    svgElement.insertBefore(defs, svgElement.firstChild);
+  }
+  
+  // Apply clip paths at current time
+  state.animations.forEach((anim, index) => {
+    const element = svgElement.querySelector(`#${anim.elementId}`);
+    if (!element) return;
+    
+    const bbox = getElementBBox(element);
+    const delay = groupDelays[anim.group];
+    const duration = anim.settings.duration;
+    
+    // Calculate progress for this animation (0 to 1)
+    let progress = 0;
+    if (timeSeconds >= delay) {
+      progress = Math.min(1, (timeSeconds - delay) / duration);
+    }
+    
+    // Apply easing
+    progress = applyEasing(progress, anim.settings.easing);
+    
+    // Create clip path at this progress
+    const clipId = `frame-clip-${index}`;
+    const clipPath = document.createElementNS('http://www.w3.org/2000/svg', 'clipPath');
+    clipPath.setAttribute('id', clipId);
+    
+    if (anim.direction === 'circular') {
+      const maxRadius = Math.sqrt(bbox.width * bbox.width + bbox.height * bbox.height) / 2 + 10;
+      const currentRadius = maxRadius * progress;
+      
+      const clipCircle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      clipCircle.setAttribute('cx', bbox.x + bbox.width / 2);
+      clipCircle.setAttribute('cy', bbox.y + bbox.height / 2);
+      clipCircle.setAttribute('r', currentRadius);
+      clipPath.appendChild(clipCircle);
+    } else if (anim.direction === 'custom') {
+      // Custom path animation - use stroke-dashoffset
+      const customPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      customPath.setAttribute('d', generateSmoothPath(anim.strokePath));
+      customPath.setAttribute('stroke', 'white');
+      customPath.setAttribute('stroke-width', Math.max(bbox.width, bbox.height) * 1.5);
+      customPath.setAttribute('stroke-linecap', 'round');
+      customPath.setAttribute('stroke-linejoin', 'round');
+      customPath.setAttribute('fill', 'none');
+      
+      const pathLength = calculatePathLength(anim.strokePath);
+      customPath.setAttribute('stroke-dasharray', pathLength);
+      customPath.setAttribute('stroke-dashoffset', pathLength * (1 - progress));
+      
+      clipPath.appendChild(customPath);
+    } else {
+      const clipRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      
+      switch (anim.direction) {
+        case 'left-to-right':
+          clipRect.setAttribute('x', bbox.x);
+          clipRect.setAttribute('y', bbox.y);
+          clipRect.setAttribute('width', bbox.width * progress);
+          clipRect.setAttribute('height', bbox.height);
+          break;
+        case 'right-to-left':
+          clipRect.setAttribute('x', bbox.x + bbox.width * (1 - progress));
+          clipRect.setAttribute('y', bbox.y);
+          clipRect.setAttribute('width', bbox.width * progress);
+          clipRect.setAttribute('height', bbox.height);
+          break;
+        case 'top-to-bottom':
+          clipRect.setAttribute('x', bbox.x);
+          clipRect.setAttribute('y', bbox.y);
+          clipRect.setAttribute('width', bbox.width);
+          clipRect.setAttribute('height', bbox.height * progress);
+          break;
+        case 'bottom-to-top':
+          clipRect.setAttribute('x', bbox.x);
+          clipRect.setAttribute('y', bbox.y + bbox.height * (1 - progress));
+          clipRect.setAttribute('width', bbox.width);
+          clipRect.setAttribute('height', bbox.height * progress);
+          break;
+      }
+      
+      clipPath.appendChild(clipRect);
+    }
+    
+    defs.appendChild(clipPath);
+    element.setAttribute('clip-path', `url(#${clipId})`);
+  });
+  
+  return new XMLSerializer().serializeToString(svgElement);
+}
+
+function applyEasing(t, easing) {
+  switch (easing) {
+    case 'linear':
+      return t;
+    case 'ease':
+      return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    case 'ease-in':
+      return t * t;
+    case 'ease-out':
+      return 1 - (1 - t) * (1 - t);
+    case 'ease-in-out':
+      return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    default:
+      return t;
+  }
 }
 
 // ============================================
@@ -1579,6 +2019,8 @@ function clearAll() {
   state.currentPath = [];
   state.zoom = 1;
   state.panOffset = { x: 0, y: 0 };
+  state.nextGroupId = 1;
+  state.selectedAnimations = new Set();
   
   elements.canvasContainer.innerHTML = '';
   elements.canvasWrapper.hidden = true;
@@ -1586,6 +2028,7 @@ function clearAll() {
   elements.btnClear.disabled = true;
   elements.btnExport.disabled = true;
   elements.btnPlayPreview.disabled = true;
+  elements.btnExportGif.disabled = true;
   elements.fileInput.value = '';
   
   updateAnimationsList();
